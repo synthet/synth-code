@@ -43,7 +43,7 @@ script/linux          # Linux only: installs the system libraries
 cargo run --release
 ```
 
-`cargo run` builds the Dev channel ("Synth Code Dev"), which keeps its own settings and runs alongside an installed copy. The platform guides below cover the full setup.
+`cargo run` builds the Dev channel ("Synth Code Dev"), which keeps its own database and runs alongside an installed copy; settings are shared with it. The platform guides below cover the full setup.
 
 ### Developing Synth Code
 
