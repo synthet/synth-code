@@ -84,7 +84,7 @@
       <path fill-rule="evenodd" d="M 192,192 H 832 A 64 64 0 0 1 896 256 V 768 A 64 64 0 0 1 832 832 H 192 A 64 64 0 0 1 128 768 V 256 A 64 64 0 0 1 192 192 Z M 192,256 H 832 A 0 0 0 0 1 832 256 V 768 A 0 0 0 0 1 832 768 H 192 A 0 0 0 0 1 192 768 V 256 A 0 0 0 0 1 192 256 Z" />
       <path d="M 320,384 L 384,384 L 320,512 L 384,640 L 320,640 L 256,512 Z" />
       <path d="M 704,640 L 640,640 L 704,512 L 640,384 L 704,384 L 768,512 Z" />
-      <path d="M 544,352 H 608 L 480,672 H 416 Z" />
+      <path d="M 512,320 H 576 V 512 H 512 V 704 H 448 V 512 H 512 Z" />
     </g>
   </svg>
   <text x="256.0" y="744" font-size="16" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" fill="#A9B7C6">16</text>
@@ -136,7 +136,7 @@
       <path fill-rule="evenodd" d="M 192,192 H 832 A 64 64 0 0 1 896 256 V 768 A 64 64 0 0 1 832 832 H 192 A 64 64 0 0 1 128 768 V 256 A 64 64 0 0 1 192 192 Z M 192,256 H 832 A 0 0 0 0 1 832 256 V 768 A 0 0 0 0 1 832 768 H 192 A 0 0 0 0 1 192 768 V 256 A 0 0 0 0 1 192 256 Z" />
       <path d="M 320,384 L 384,384 L 320,512 L 384,640 L 320,640 L 256,512 Z" />
       <path d="M 704,640 L 640,640 L 704,512 L 640,384 L 704,384 L 768,512 Z" />
-      <path d="M 544,352 H 608 L 480,672 H 416 Z" />
+      <path d="M 512,320 H 576 V 512 H 512 V 704 H 448 V 512 H 512 Z" />
     </g>
   </svg>
   <text x="1000.0" y="744" font-size="16" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" fill="#A9B7C6">16</text>
