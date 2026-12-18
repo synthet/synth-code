@@ -21,6 +21,30 @@ This fork removes Zed Pro / billing UI and telemetry sinks, and unwires hosted z
 
 Cloud features are **removed or unwired**, not unlocked against Zed’s servers.
 
+### Quick start
+
+There are no prebuilt releases yet, so you build it from source. It needs the Rust toolchain from [rustup](https://rustup.rs) (the version is pinned in `rust-toolchain.toml`).
+
+**Windows** (PowerShell):
+
+```powershell
+git clone https://github.com/synthet/synth-code
+cd synth-code
+script/windows.ps1 -InstallDeps          # checks the tools; winget installs CMake and VS Build Tools if missing
+script/build-windows.ps1 -Release -Run   # re-run the same command to resume after a failed build
+```
+
+**macOS and Linux:**
+
+```sh
+git clone https://github.com/synthet/synth-code
+cd synth-code
+script/linux          # Linux only: installs the system libraries
+cargo run --release
+```
+
+`cargo run` builds the Dev channel ("Synth Code Dev"), which keeps its own database and runs alongside an installed copy; settings are shared with it. The platform guides below cover the full setup.
+
 ### Developing Synth Code
 
 - [Building for macOS](./docs/src/development/macos.md)
