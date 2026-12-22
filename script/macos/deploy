@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+#
+# Build a real Synth Code .app and install it into /Applications, without the
+# Apple Developer ID / notarization / DMG machinery in script/bundle-mac.
+#
+# This is the local-install analog of script/bundle-mac. It compiles the
+# release zed + cli binaries, packages them into a double-clickable .app with
+# the zed fork of cargo-bundle, ad-hoc codesigns it (Signature=adhoc, no Apple
+# account required), and copies it to /Applications so it launches from Finder /
+# Launchpad / Spotlight with no CLI runner.
+#
+# It deliberately does NOT build a DMG, notarize, upload debug symbols to
+# Sentry, or download the bundled git binary -- all of which script/bundle-mac
+# does in its release path and none of which a local install needs.
+#
+# Steps:
+#   1) script/generate-licenses            (baked into the binary)
+#   2) cargo build --release zed cli --target <host triple>
+#   3) cargo bundle (zed fork 0.6.1-zed) --> Synth Code[ Dev].app
+#   4) copy the freshly built zed/cli binaries + Document.icns + provisionprofile
+#   5) ad-hoc codesign with a stripped copy of zed.entitlements (drop the
+#      associated-domains entitlement that needs a real signing identity)
+#   6) rm -rf the old copy in /Applications, mv the new one in, clear the
+#      quarantine xattr, and (unless --no-open) launch it with `open`
+#
+# The zed fork of cargo-bundle is installed into an ISOLATED root
+# (${ZED_CARGO_BUNDLE_ROOT}) so it does not clobber a plain cargo-bundle that
+# other projects rely on.
+#
+# See docs/guides/macos-local-deploy.md for the full write-up.
+
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "${REPO_ROOT}"
+
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-10.14}"
+export CXXFLAGS="${CXXFLAGS:--stdlib=libc++}"
+# cargo-bundle panics (ColorOutOfRange) when it prints on a terminal without colors.
+if [[ -z "${TERM:-}" || "${TERM}" == "dumb" ]]; then export TERM=xterm-256color; fi
+
+# Isolated install root for the zed fork of cargo-bundle, so we never overwrite
+# whatever cargo-bundle version is on the shared ~/.cargo/bin PATH.
+ZED_CARGO_BUNDLE_ROOT="${ZED_CARGO_BUNDLE_ROOT:-${HOME}/.cargo-zed-bundle}"
+REQUIRED_BUNDLE_VERSION="cargo-bundle v0.6.1-zed"
+
+INSTALL_DIR="/Applications"
+SKIP_BUILD=0
+NO_OPEN=0
+COPY_ONLY=0
+
+usage() {
+  cat <<EOF
+Usage: ./script/macos/deploy [options]
+
+Build a Synth Code .app from the release zed binary, ad-hoc codesign it, and
+install it into ${INSTALL_DIR}. No Apple Developer account, notarization, or DMG
+is produced; the ad-hoc signature is valid only on this Mac.
+
+Options:
+  -h, --help        Show this help.
+  --skip-build      Do not run cargo build; reuse the last release binaries for
+                    the host target triple. Fails if they are missing.
+  --copy-only       Only re-install the already-bundled .app (skip build +
+                    bundle + resource copy + sign). Fails if no bundle exists.
+  --no-open         Install but do not launch the app afterward.
+  --install-dir DIR Install into DIR instead of ${INSTALL_DIR}.
+
+Prerequisites (see docs/guides/macos-local-deploy.md):
+  - Full Xcode (Metal toolchain: xcrun -f metal must resolve), not just CLT.
+  - Rust toolchain (rust-toolchain.toml pins the version).
+  - The zed fork of cargo-bundle; this script installs it on first run into
+    ${ZED_CARGO_BUNDLE_ROOT} if missing.
+EOF
+}
+
+while (($#)); do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --skip-build) SKIP_BUILD=1; shift ;;
+    --copy-only) COPY_ONLY=1; shift ;;
+    --no-open) NO_OPEN=1; shift ;;
+    --install-dir) INSTALL_DIR="${2:?--install-dir requires a value}"; shift 2 ;;
+    *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+# Release channel drives the bundle name/identifier (see [package.metadata.bundle-<channel>]).
+# Same default as script/bundle-mac: crates/zed/RELEASE_CHANNEL stays "dev" for `cargo run`.
+channel="${ZED_RELEASE_CHANNEL:-stable}"
+export ZED_RELEASE_CHANNEL="${channel}"
+export ZED_BUNDLE=true
+
+# Host target triple.
+target_triple="$(rustc -vV | sed -n 's/^host: //p')"
+case "${target_triple}" in
+  aarch64-apple-darwin|x86_64-apple-darwin) ;;
+  *) echo "Unsupported architecture ${target_triple}" >&2; exit 1 ;;
+esac
+
+# Resolve the zed fork of cargo-bundle in an isolated root.
+ensure_cargo_bundle() {
+  local isolated_bin="${ZED_CARGO_BUNDLE_ROOT}/bin"
+  if [[ -x "${isolated_bin}/cargo-bundle" ]] \
+     && [[ "$(PATH="${isolated_bin}:${PATH}" cargo -q bundle --help 2>&1 | head -n1)" == "${REQUIRED_BUNDLE_VERSION}" ]]; then
+    CARGO_BUNDLE_BIN_DIR="${isolated_bin}"
+    return
+  fi
+  # Fall back to a matching cargo-bundle already on PATH.
+  if [[ "$(cargo -q bundle --help 2>&1 | head -n1)" == "${REQUIRED_BUNDLE_VERSION}" ]]; then
+    CARGO_BUNDLE_BIN_DIR=""   # already on PATH
+    return
+  fi
+  echo "Installing ${REQUIRED_BUNDLE_VERSION} into ${ZED_CARGO_BUNDLE_ROOT} (isolated; will not touch ~/.cargo/bin)"
+  cargo install cargo-bundle \
+    --git https://github.com/zed-industries/cargo-bundle.git \
+    --branch zed-deploy \
+    --root "${ZED_CARGO_BUNDLE_ROOT}" \
+    --force
+  CARGO_BUNDLE_BIN_DIR="${isolated_bin}"
+}
+
+# Run cargo bundle with the isolated cargo-bundle on PATH if we installed one.
+run_cargo_bundle() {
+  if [[ -n "${CARGO_BUNDLE_BIN_DIR}" ]]; then
+    PATH="${CARGO_BUNDLE_BIN_DIR}:${PATH}" cargo bundle "$@"
+  else
+    cargo bundle "$@"
+  fi
+}
+
+# The .app name comes from [package.metadata.bundle-<channel>] name; bundle-mac
+# renames that section to [package.metadata.bundle] so cargo bundle picks it up.
+resolve_app_path() {
+  pushd crates/zed >/dev/null
+  cp Cargo.toml Cargo.toml.deploy-backup
+  sed -i.sed-backup \
+    "s/package.metadata.bundle-${channel}/package.metadata.bundle/" Cargo.toml
+  local app_path
+  app_path=$(run_cargo_bundle --release --target "${target_triple}" --select-workspace-root | xargs)
+  mv Cargo.toml.deploy-backup Cargo.toml
+  rm -f Cargo.toml.sed-backup
+  popd >/dev/null
+  echo "${app_path}"
+}
+
+# Path of the bundle left by the last run, found without calling cargo bundle:
+# that would replace the signed .app with an unsigned one that has no cli.
+last_bundle_path() {
+  local name
+  name="$(sed -n "/^\[package.metadata.bundle-${channel}\]/,/^\[/s/^name = \"\(.*\)\".*/\1/p" crates/zed/Cargo.toml)"
+  echo "target/${target_triple}/release/bundle/osx/${name}.app"
+}
+
+install_app() {
+  local app_path="$1"
+  local bundle_name dest
+  bundle_name="$(basename "${app_path}")"
+  dest="${INSTALL_DIR}/${bundle_name}"
+  # Check the new bundle before removing the installed copy.
+  codesign --verify --verbose "${app_path}"
+  echo "Installing to ${dest}"
+  rm -rf "${dest}"
+  ditto "${app_path}" "${dest}"
+  xattr -dr com.apple.quarantine "${dest}" 2>/dev/null || true
+  codesign --verify --verbose "${dest}"
+  echo "Installed: ${dest}"
+  if [[ "${NO_OPEN}" -eq 0 ]]; then
+    echo "Launching ${dest}"
+    open "${dest}"
+  fi
+}
+
+# --copy-only: reinstall the last-built bundle without rebuilding it.
+if [[ "${COPY_ONLY}" -eq 1 ]]; then
+  app_path="$(last_bundle_path)"
+  if [[ ! -d "${app_path}" ]]; then
+    echo "No bundle at ${app_path}. Run without --copy-only first." >&2
+    exit 1
+  fi
+  install_app "${app_path}"
+  exit 0
+fi
+
+# 1) Licenses baked into the binary.
+#    Skipped with --skip-build: a new licenses.md makes cargo rebuild its dependents.
+if [[ "${SKIP_BUILD}" -eq 0 ]]; then
+  echo "Generating licenses (script/generate-licenses)"
+  script/generate-licenses
+fi
+
+# 2) Compile release binaries for the host triple.
+rustup target add "${target_triple}" >/dev/null 2>&1 || true
+if [[ "${SKIP_BUILD}" -eq 0 ]]; then
+  echo "Compiling release zed + cli (${target_triple})"
+  cargo build --release --package zed --package cli --target "${target_triple}"
+else
+  if [[ ! -x "target/${target_triple}/release/synth-code" ]]; then
+    echo "--skip-build set but target/${target_triple}/release/synth-code is missing. Build first." >&2
+    exit 1
+  fi
+  # cargo bundle runs its own cargo build unless this is set.
+  export CARGO_BUNDLE_SKIP_BUILD=true
+  echo "Reusing target/${target_triple}/release/{synth-code,cli} (--skip-build)"
+fi
+
+# 3) Package into a .app.
+ensure_cargo_bundle
+echo "Bundling the .app (cargo bundle, ${REQUIRED_BUNDLE_VERSION})"
+app_path="$(resolve_app_path)"
+echo "Bundled ${app_path}"
+
+# 4) Copy the freshly built binaries + document icon + provision profile.
+cp "target/${target_triple}/release/synth-code" "${app_path}/Contents/MacOS/synth-code"
+cp "target/${target_triple}/release/cli" "${app_path}/Contents/MacOS/cli"
+
+document_icon_source="crates/zed/resources/Document.icns"
+if [[ -f "${document_icon_source}" ]]; then
+  mkdir -p "${app_path}/Contents/Resources"
+  cp "${document_icon_source}" "${app_path}/Contents/Resources/Document.icns"
+fi
+
+provision="crates/zed/contents/${channel}/embedded.provisionprofile"
+if [[ -f "${provision}" ]]; then
+  cp "${provision}" "${app_path}/Contents/embedded.provisionprofile"
+fi
+
+# 5) Ad-hoc codesign. Prefer a real "Apple Development" identity if one exists,
+#    otherwise fall back to ad-hoc (-). Drop the associated-domains entitlement
+#    that requires a real Apple signing identity (mirrors bundle-mac).
+echo "Codesigning ${app_path}"
+stripped_entitlements="${app_path}/Contents/Resources/zed.entitlements"
+mkdir -p "$(dirname "${stripped_entitlements}")"
+sed '/com.apple.developer.associated-domains/,+1d' \
+  crates/zed/resources/zed.entitlements > "${stripped_entitlements}"
+SIGNING_CERT="$(security find-identity -p codesigning -v 2>/dev/null \
+  | grep "Apple Development" | awk '{print $2}' | head -1 || true)"
+codesign --force --deep --entitlements "${stripped_entitlements}" \
+  --sign "${SIGNING_CERT:--}" "${app_path}" -v
+codesign --verify --verbose "${app_path}"
+
+# 6) Install into /Applications and launch.
+install_app "${app_path}"
