@@ -19,6 +19,16 @@ the way to the canvas edge, so Windows drew a hard black frame around the tile.
 four corners and all four edge midpoints of every emitted PNG and ICO frame, so
 that defect cannot come back silently.
 
+### macOS tile
+
+[zed-macos.svg](zed-macos.svg) uses Apple's icon grid instead: tile `824/1024`, inset
+`100/1024`, corner radius `185`. At the family's `896/1024` the icon looked larger than
+its neighbours in the Dock. The mark keeps the family coordinates and is scaled by
+`824/896` around the centre with a `transform` on the `glyph` group.
+
+The macOS master also renders the Linux icons and the one in the About window, so those
+use this tile too. The Windows `.ico` files keep the family tile.
+
 ## Palette
 
 | Role | Colour |
